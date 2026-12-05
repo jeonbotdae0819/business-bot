@@ -36,6 +36,7 @@
   th, td { text-align:right; padding:6px 4px; border-bottom:1px solid var(--line); }
   th:first-child, td:first-child { text-align:left; }
   th { color:var(--mute); font-weight:600; }
+  textarea, select { width:100%; padding:10px; background:var(--bg); border:1px solid var(--line); border-radius:8px; color:var(--text); font-size:12px; font-family:monospace; }
   small { color:var(--mute); display:block; margin-top:10px; line-height:1.5; }
 </style>
 </head>
@@ -127,6 +128,22 @@
     <div class="res"><span>가격 변동</span><b id="mMove">-</b></div>
     <table id="mTable"><thead><tr><th>레버리지</th><th>청산가</th><th>손익</th><th>증거금 대비</th></tr></thead><tbody></tbody></table>
   </div>
+
+  <div class="card">
+    <h2>📊 공포·탐욕 지수 백테스트</h2>
+    <div class="sub">CSV를 붙여 넣으면 지수가 기준 이하일 때 매수했을 경우의 수익률을 계산합니다. 인터넷 연결 없이 이 페이지 안에서만 계산해요.</div>
+    <label>공포·탐욕 지수 CSV (날짜, 값) — 코인마켓캡 등</label>
+    <textarea id="fgCsv" rows="4" placeholder="date,value&#10;2022-06-19,6"></textarea>
+    <label>BTC 일봉 CSV (날짜, 종가) — 트레이딩뷰/바이낸스 등</label>
+    <textarea id="pxCsv" rows="4" placeholder="date,close&#10;2022-06-19,17800"></textarea>
+    <div class="row">
+      <div><label>지수 기준 (이하)</label><input type="number" id="fgThr" value="5" step="1" min="0" max="100"></div>
+      <div><label>매수일 선택</label>
+        <select id="fgMode"><option value="first">구간 첫날만</option><option value="all">기준 이하 모든 날</option></select></div>
+    </div>
+    <div id="fgSummary" class="sub" style="margin-top:12px"></div>
+    <table id="fgTable"><thead><tr><th>매수일</th><th>지수</th><th>종가</th><th>7일</th><th>30일</th><th>90일</th><th>90일내 최저</th></tr></thead><tbody></tbody></table>
+  </div>
 </div>
 
 <script>
@@ -178,12 +195,65 @@ function calcStopForLoss({side, avg, qty, notional, fee, maxLoss}) {
   return side === 'long' ? avg + move : avg - move;
 }
 
+// ---- 공포·탐욕 백테스트 (순수 함수) ----
+function toISO(cell) {
+  let c = String(cell).trim().replace(/^"|"$/g, '');
+  if (/^\d{9,13}$/.test(c)) { const n = +c; c = new Date(n < 1e12 ? n * 1000 : n).toISOString(); }
+  const d = new Date(c);
+  return isNaN(d) ? null : d.toISOString().slice(0, 10);
+}
+function parseSeries(text, kind) {            // kind: 'fg' | 'px' → {YYYY-MM-DD: number}
+  const rows = text.split(/\r?\n/).map(r => r.trim()).filter(Boolean).map(r => r.split(/[,\t;]/).map(x => x.trim().replace(/^"|"$/g, '')));
+  if (!rows.length) return {};
+  let col = null, start = 0;
+  if (toISO(rows[0][0]) === null) {            // 헤더
+    start = 1;
+    const re = kind === 'px' ? /close|종가/i : /value|score|fgi|index|지수/i;
+    const i = rows[0].findIndex((h, k) => k > 0 && re.test(h));
+    if (i > 0) col = i;
+  }
+  const out = {};
+  for (let r = start; r < rows.length; r++) {
+    const d = toISO(rows[r][0]);
+    if (!d) continue;
+    const cells = rows[r];
+    const v = parseFloat((cells[col ?? (kind === 'px' ? cells.length - 1 : 1)] || '').replace(/,/g, ''));
+    if (!isNaN(v)) out[d] = v;
+  }
+  return out;
+}
+function addDays(iso, n) { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); }
+function backtestFG(fg, px, thr, mode, horizons = [7, 30, 90]) {
+  const days = Object.keys(fg).sort();
+  const entries = []; let prevLow = false;
+  for (const d of days) {
+    const low = fg[d] <= thr;
+    if (low && px[d] != null && (mode === 'all' || !prevLow)) entries.push(d);
+    prevLow = low;
+  }
+  const rows = entries.map(d => {
+    const p0 = px[d], ret = {};
+    horizons.forEach(h => { const p = px[addDays(d, h)]; ret[h] = p != null ? (p / p0 - 1) * 100 : null; });
+    let mn = null; const last = horizons[horizons.length - 1];
+    for (let i = 1; i <= last; i++) { const p = px[addDays(d, i)]; if (p != null && (mn == null || p < mn)) mn = p; }
+    return { date: d, fg: fg[d], p0, ret, minDD: mn != null ? (mn / p0 - 1) * 100 : null };
+  });
+  const stats = {};
+  horizons.forEach(h => {
+    const v = rows.map(r => r.ret[h]).filter(x => x != null).sort((a, b) => a - b);
+    stats[h] = v.length ? { n: v.length, avg: v.reduce((a, b) => a + b, 0) / v.length,
+      median: v.length % 2 ? v[(v.length - 1) / 2] : (v[v.length / 2 - 1] + v[v.length / 2]) / 2,
+      win: v.filter(x => x > 0).length / v.length * 100 } : null;
+  });
+  return { rows, stats };
+}
+
 function calcPnl({side, entry, qty, target, fee, notional}) {
   const gross = (side === 'long' ? target - entry : entry - target) * qty;
   return gross - notional * fee;
 }
 
-if (typeof module !== 'undefined') module.exports = { calcLiq, calcPnl, calcLiqPos, calcAvgDown, calcNeedForLev, calcNeedForLiq, calcLossAt, calcStopForLoss };
+if (typeof module !== 'undefined') module.exports = { calcLiq, calcPnl, calcLiqPos, calcAvgDown, calcNeedForLev, calcNeedForLiq, calcLossAt, calcStopForLoss, parseSeries, backtestFG };
 
 if (typeof document !== 'undefined') {
   let side = 'long';
@@ -191,7 +261,7 @@ if (typeof document !== 'undefined') {
   const fmt = (n, d = 2) => n.toLocaleString('ko-KR', { maximumFractionDigits: d });
   const num = id => parseFloat($(id).value) || 0;
 
-  function render() { render1(); render2(); render3(); }
+  function render() { render1(); render2(); render3(); render4(); }
   function render1() {
     $('levTxt').textContent = $('lev').value + 'x';
     const p = { side, entry: num('entry'), lev: num('lev'), margin: num('margin'),
@@ -331,9 +401,30 @@ if (typeof document !== 'undefined') {
     }
   }
 
+  function render4() {
+    const tb = $('fgTable').querySelector('tbody'); tb.innerHTML = '';
+    const sm = $('fgSummary'); sm.textContent = '';
+    const fg = parseSeries($('fgCsv').value, 'fg'), px = parseSeries($('pxCsv').value, 'px');
+    const nf = Object.keys(fg).length, np = Object.keys(px).length;
+    if (!nf || !np) { sm.textContent = '두 CSV를 모두 붙여 넣어 주세요.'; return; }
+    const r = backtestFG(fg, px, num('fgThr'), $('fgMode').value);
+    const sg = n => n == null ? '-' : (n >= 0 ? '+' : '') + fmt(n, 1) + '%';
+    const col = n => n == null ? '' : 'color:' + (n >= 0 ? 'var(--long)' : 'var(--short)');
+    sm.innerHTML = '지수 ' + nf + '일 · 가격 ' + np + '일 · 매수 ' + r.rows.length + '회 (지수 ≤ ' + num('fgThr') + ')<br>' +
+      [7, 30, 90].map(h => { const t = r.stats[h]; return h + '일: ' + (t ? '평균 ' + sg(t.avg) + ' · 중앙값 ' + sg(t.median) + ' · 승률 ' + fmt(t.win, 0) + '% (' + t.n + '회)' : '데이터 없음'); }).join('<br>');
+    if (!r.rows.length) sm.innerHTML += '<br>기준 이하인 날이 없거나 같은 날짜의 가격 데이터가 없습니다. 기준을 높여 보세요.';
+    r.rows.forEach(x => {
+      const tr = document.createElement('tr');
+      tr.innerHTML = '<td>' + x.date + '</td><td>' + x.fg + '</td><td>' + fmt(x.p0, 0) + '</td>' +
+        [7, 30, 90].map(h => '<td style="' + col(x.ret[h]) + '">' + sg(x.ret[h]) + '</td>').join('') +
+        '<td style="' + col(x.minDD) + '">' + sg(x.minDD) + '</td>';
+      tb.appendChild(tr);
+    });
+  }
+
   $('bLong').onclick = () => { side = 'long'; $('bLong').className = 'on long'; $('bShort').className = 'short'; render(); };
   $('bShort').onclick = () => { side = 'short'; $('bShort').className = 'on short'; $('bLong').className = 'long'; render(); };
-  document.querySelectorAll('input').forEach(i => i.addEventListener('input', render));
+  document.querySelectorAll('input,textarea,select').forEach(i => i.addEventListener('input', render));
   render();
 }
 </script>
