@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>청산가 계산기</title>
+<style>
+  :root { --bg:#0f1218; --card:#181d27; --line:#2a3140; --text:#e6e9ef; --mute:#8b94a7; --long:#22c55e; --short:#ef4444; --accent:#3b82f6; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:-apple-system,"Malgun Gothic",sans-serif; display:flex; justify-content:center; padding:24px 12px; }
+  .wrap { width:100%; max-width:460px; }
+  h1 { font-size:20px; margin:0 0 16px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-bottom:14px; }
+  .tabs { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:14px; }
+  .tabs button { padding:10px; border-radius:8px; border:1px solid var(--line); background:transparent; color:var(--mute); font-weight:700; cursor:pointer; font-size:15px; }
+  .tabs button.on.long { background:var(--long); color:#06210f; border-color:var(--long); }
+  .tabs button.on.short { background:var(--short); color:#fff; border-color:var(--short); }
+  label { display:block; font-size:12px; color:var(--mute); margin:12px 0 4px; }
+  label:first-child { margin-top:0; }
+  input[type=number] { width:100%; padding:10px; background:var(--bg); border:1px solid var(--line); border-radius:8px; color:var(--text); font-size:15px; }
+  input[type=range] { width:100%; accent-color:var(--accent); }
+  .row { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .lev { display:flex; justify-content:space-between; align-items:center; }
+  .lev b { font-size:16px; }
+  .res { display:flex; justify-content:space-between; padding:8px 0; border-bottom:1px solid var(--line); font-size:14px; }
+  .res:last-child { border:none; }
+  .res span:first-child { color:var(--mute); }
+  .big { font-size:26px; font-weight:800; text-align:center; padding:6px 0 12px; }
+  .warn { color:var(--short); font-size:13px; text-align:center; }
+  small { color:var(--mute); display:block; margin-top:10px; line-height:1.5; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>📉 청산가 계산기 (USDT 선물 · 격리)</h1>
+
+  <div class="tabs">
+    <button id="bLong" class="on long">롱 (Long)</button>
+    <button id="bShort" class="short">숏 (Short)</button>
+  </div>
+
+  <div class="card">
+    <label>진입가 (USDT)</label>
+    <input type="number" id="entry" value="100000" step="any" min="0">
+
+    <label class="lev"><span>레버리지</span><b id="levTxt">10x</b></label>
+    <input type="range" id="lev" min="1" max="125" value="10">
+
+    <div class="row">
+      <div><label>증거금 (USDT)</label><input type="number" id="margin" value="1000" step="any" min="0"></div>
+      <div><label>추가 증거금 (USDT)</label><input type="number" id="extra" value="0" step="any" min="0"></div>
+    </div>
+    <div class="row">
+      <div><label>유지증거금률 (%)</label><input type="number" id="mmr" value="0.4" step="any" min="0"></div>
+      <div><label>수수료율 (%, 진입+청산)</label><input type="number" id="fee" value="0.1" step="any" min="0"></div>
+    </div>
+    <label>목표가 (선택, 예상 손익 계산)</label>
+    <input type="number" id="target" step="any" min="0" placeholder="비워두면 계산 안 함">
+  </div>
+
+  <div class="card">
+    <div class="big" id="liq">-</div>
+    <div class="warn" id="warn"></div>
+    <div class="res"><span>포지션 크기</span><b id="notional">-</b></div>
+    <div class="res"><span>수량</span><b id="qty">-</b></div>
+    <div class="res"><span>청산가까지 거리</span><b id="dist">-</b></div>
+    <div class="res"><span>목표가 예상 손익</span><b id="pnl">-</b></div>
+    <div class="res"><span>목표가 ROE</span><b id="roe">-</b></div>
+    <small>※ 수수료는 청산가 계산 시 청산 수수료 예약분으로 증거금에서 차감합니다. 거래소별로 유지증거금 구간·청산 수수료 정책이 달라 실제 청산가와 차이가 날 수 있으니 참고용으로만 사용하세요.</small>
+  </div>
+</div>
+
+<script>
+// 격리 마진, USDT-M 선형 계약
+// 증거금 = 포지션크기/레버리지 가 아니라 사용자가 입력한 증거금(+추가) 기준으로 포지션 크기 = 증거금 × 레버리지
+function calcLiq({side, entry, lev, margin, extra, mmr, fee}) {
+  const notional = margin * lev;
+  const qty = notional / entry;
+  const feeCost = notional * fee;                 // 청산 시 수수료 예약
+  const buffer = margin + extra - feeCost - notional * mmr;
+  const liq = side === 'long' ? entry - buffer / qty : entry + buffer / qty;
+  return { notional, qty, liq: Math.max(liq, 0), buffer };
+}
+function calcPnl({side, entry, qty, target, fee, notional}) {
+  const gross = (side === 'long' ? target - entry : entry - target) * qty;
+  return gross - notional * fee;
+}
+
+if (typeof module !== 'undefined') module.exports = { calcLiq, calcPnl };
+
+if (typeof document !== 'undefined') {
+  let side = 'long';
+  const $ = id => document.getElementById(id);
+  const fmt = (n, d = 2) => n.toLocaleString('ko-KR', { maximumFractionDigits: d });
+  const num = id => parseFloat($(id).value) || 0;
+
+  function render() {
+    $('levTxt').textContent = $('lev').value + 'x';
+    const p = { side, entry: num('entry'), lev: num('lev'), margin: num('margin'),
+                extra: num('extra'), mmr: num('mmr') / 100, fee: num('fee') / 100 };
+    if (p.entry <= 0 || p.margin <= 0) { $('liq').textContent = '-'; return; }
+    const r = calcLiq(p);
+    $('notional').textContent = fmt(r.notional) + ' USDT';
+    $('qty').textContent = fmt(r.qty, 6);
+    const dist = Math.abs(r.liq - p.entry) / p.entry * 100;
+    $('liq').textContent = fmt(r.liq) + ' USDT';
+    $('liq').style.color = side === 'long' ? 'var(--long)' : 'var(--short)';
+    $('dist').textContent = (side === 'long' ? '-' : '+') + fmt(dist) + '%';
+    const invalid = r.buffer <= 0;
+    $('warn').textContent = invalid ? '⚠ 증거금이 유지증거금·수수료보다 작아 진입 즉시 청산 상태입니다.' : '';
+
+    const t = num('target');
+    if (t > 0) {
+      const pnl = calcPnl({ side, entry: p.entry, qty: r.qty, target: t, fee: p.fee, notional: r.notional });
+      $('pnl').textContent = (pnl >= 0 ? '+' : '') + fmt(pnl) + ' USDT';
+      $('pnl').style.color = pnl >= 0 ? 'var(--long)' : 'var(--short)';
+      const roe = pnl / (p.margin + p.extra) * 100;
+      $('roe').textContent = (roe >= 0 ? '+' : '') + fmt(roe) + '%';
+      $('roe').style.color = roe >= 0 ? 'var(--long)' : 'var(--short)';
+    } else { $('pnl').textContent = $('roe').textContent = '-'; $('pnl').style.color = $('roe').style.color = ''; }
+  }
+
+  $('bLong').onclick = () => { side = 'long'; $('bLong').className = 'on long'; $('bShort').className = 'short'; render(); };
+  $('bShort').onclick = () => { side = 'short'; $('bShort').className = 'on short'; $('bLong').className = 'long'; render(); };
+  document.querySelectorAll('input').forEach(i => i.addEventListener('input', render));
+  render();
+}
+</script>
+</body>
+</html>
