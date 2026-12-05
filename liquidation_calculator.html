@@ -117,6 +117,15 @@
     <div class="res"><span>손실액 한도에 맞는 손절가</span><b id="lStop">-</b></div>
     <div class="res"><span>↳ 진입가 대비</span><b id="lStopPct">-</b></div>
     <table id="lTable"><thead><tr><th>불리한 변동</th><th>가격</th><th>손익</th><th>증거금 대비</th></tr></thead><tbody></tbody></table>
+
+    <hr>
+    <div class="sub"><b>가격 이동 손실 (레버리지별 비교)</b> — 위 증거금·수수료 기준, 시작가에서 진입했다고 가정</div>
+    <div class="row">
+      <div><label>시작가</label><input type="number" id="fromPrice" step="any" min="0" placeholder="예: 20477"></div>
+      <div><label>도착가</label><input type="number" id="toPrice" step="any" min="0" placeholder="예: 15453"></div>
+    </div>
+    <div class="res"><span>가격 변동</span><b id="mMove">-</b></div>
+    <table id="mTable"><thead><tr><th>레버리지</th><th>청산가</th><th>손익</th><th>증거금 대비</th></tr></thead><tbody></tbody></table>
   </div>
 </div>
 
@@ -259,7 +268,9 @@ if (typeof document !== 'undefined') {
     const ids = ['lPos','lLoss','lRoe','lStop','lStopPct'];
     ids.forEach(i => { $(i).textContent = '-'; $(i).style.color = ''; });
     const tb = $('lTable').querySelector('tbody'); tb.innerHTML = '';
-    if (p.entry <= 0 || p.margin <= 0) return;
+    if (p.margin <= 0) return;
+    if (p.entry <= 0) p.entry = num('fromPrice');
+    if (p.entry <= 0) return;
     const base = calcLiq(p);
     let pos = { avg: p.entry, qty: base.qty, notional: base.notional, total: p.margin + p.extra, liq: base.liq };
     const p2 = num('avgPrice'), m2 = num('avgMargin');
@@ -300,6 +311,24 @@ if (typeof document !== 'undefined') {
         '<td style="color:' + col(l) + '">' + (liqd ? '청산' : sgn(l / pos.total * 100) + '%') + '</td>';
       tb.appendChild(tr);
     });
+
+    // 가격 이동 손실 (레버리지별)
+    const mb = $('mTable').querySelector('tbody'); mb.innerHTML = ''; $('mMove').textContent = '-'; $('mMove').style.color = '';
+    const fp = num('fromPrice'), tp = num('toPrice');
+    if (fp > 0 && tp > 0) {
+      const mv = (tp - fp) / fp * 100;
+      $('mMove').textContent = sgn(mv) + '% (' + sgn(tp - fp) + ')';
+      $('mMove').style.color = col(side === 'long' ? mv : -mv);
+      [1, 2, 3, 4, 5, 10, 20, 50].forEach(L => {
+        const r = calcLiq({ ...p, side, entry: fp, lev: L });
+        const liqd = r.buffer <= 0 || (side === 'long' ? tp <= r.liq : tp >= r.liq);
+        const l = liqd ? -(p.margin + p.extra) : calcLossAt({ side, avg: fp, qty: r.qty, notional: r.notional, fee: p.fee, price: tp });
+        const tr = document.createElement('tr');
+        tr.innerHTML = '<td>' + L + 'x</td><td>' + fmt(r.liq) + '</td><td style="color:' + col(l) + '">' + sgn(l) + '</td>' +
+          '<td style="color:' + col(l) + '">' + (liqd ? '청산' : sgn(l / (p.margin + p.extra) * 100) + '%') + '</td>';
+        mb.appendChild(tr);
+      });
+    }
   }
 
   $('bLong').onclick = () => { side = 'long'; $('bLong').className = 'on long'; $('bShort').className = 'short'; render(); };
