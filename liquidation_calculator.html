@@ -144,6 +144,12 @@
     <div id="fgSummary" class="sub" style="margin-top:12px"></div>
     <table id="fgTable"><thead><tr><th>매수일</th><th>지수</th><th>종가</th><th>7일</th><th>30일</th><th>90일</th><th>90일내 최저</th></tr></thead><tbody></tbody></table>
   </div>
+
+  <div class="card">
+    <h2>⛏ 반감기 전후 수익률</h2>
+    <div class="sub">위 백테스트 카드에 붙여 넣은 BTC 일봉 CSV를 그대로 씁니다. 반감기 당일 종가 기준, 이전 N일 상승률과 이후 N일 수익률입니다. CSV가 시작되기 전 날짜는 "-"로 표시됩니다.</div>
+    <table id="hvTable"><thead><tr><th>반감기</th><th>이전 365일</th><th>이전 90일</th><th>+90일</th><th>+180일</th><th>+365일</th><th>+730일</th><th>18개월내 최고점</th></tr></thead><tbody></tbody></table>
+  </div>
 </div>
 
 <script>
@@ -248,12 +254,26 @@ function backtestFG(fg, px, thr, mode, horizons = [7, 30, 90]) {
   return { rows, stats };
 }
 
+const HALVINGS = ['2012-11-28', '2016-07-09', '2020-05-11', '2024-04-20'];
+function halvingStudy(px, dates = HALVINGS, before = [365, 90], after = [90, 180, 365, 730], peakDays = 548) {
+  return dates.map(d => {
+    const p0 = px[d];
+    if (p0 == null) return { date: d, p0: null };
+    const b = {}, a = {};
+    before.forEach(n => { const p = px[addDays(d, -n)]; b[n] = p != null ? (p0 / p - 1) * 100 : null; });
+    after.forEach(n => { const p = px[addDays(d, n)]; a[n] = p != null ? (p / p0 - 1) * 100 : null; });
+    let pk = null, pkd = null;
+    for (let i = 1; i <= peakDays; i++) { const p = px[addDays(d, i)]; if (p != null && (pk == null || p > pk)) { pk = p; pkd = addDays(d, i); } }
+    return { date: d, p0, before: b, after: a, peak: pk != null ? { pct: (pk / p0 - 1) * 100, date: pkd } : null };
+  });
+}
+
 function calcPnl({side, entry, qty, target, fee, notional}) {
   const gross = (side === 'long' ? target - entry : entry - target) * qty;
   return gross - notional * fee;
 }
 
-if (typeof module !== 'undefined') module.exports = { calcLiq, calcPnl, calcLiqPos, calcAvgDown, calcNeedForLev, calcNeedForLiq, calcLossAt, calcStopForLoss, parseSeries, backtestFG };
+if (typeof module !== 'undefined') module.exports = { calcLiq, calcPnl, calcLiqPos, calcAvgDown, calcNeedForLev, calcNeedForLiq, calcLossAt, calcStopForLoss, parseSeries, backtestFG, halvingStudy };
 
 if (typeof document !== 'undefined') {
   let side = 'long';
@@ -261,7 +281,7 @@ if (typeof document !== 'undefined') {
   const fmt = (n, d = 2) => n.toLocaleString('ko-KR', { maximumFractionDigits: d });
   const num = id => parseFloat($(id).value) || 0;
 
-  function render() { render1(); render2(); render3(); render4(); }
+  function render() { render1(); render2(); render3(); render4(); render5(); }
   function render1() {
     $('levTxt').textContent = $('lev').value + 'x';
     const p = { side, entry: num('entry'), lev: num('lev'), margin: num('margin'),
@@ -418,6 +438,25 @@ if (typeof document !== 'undefined') {
       tr.innerHTML = '<td>' + x.date + '</td><td>' + x.fg + '</td><td>' + fmt(x.p0, 0) + '</td>' +
         [7, 30, 90].map(h => '<td style="' + col(x.ret[h]) + '">' + sg(x.ret[h]) + '</td>').join('') +
         '<td style="' + col(x.minDD) + '">' + sg(x.minDD) + '</td>';
+      tb.appendChild(tr);
+    });
+  }
+
+  function render5() {
+    const tb = $('hvTable').querySelector('tbody'); tb.innerHTML = '';
+    const px = parseSeries($('pxCsv').value, 'px');
+    if (!Object.keys(px).length) { tb.innerHTML = '<tr><td colspan="8" style="text-align:left;color:var(--mute)">BTC 일봉 CSV를 위 백테스트 카드에 붙여 넣어 주세요.</td></tr>'; return; }
+    const sg = n => n == null ? '-' : (n >= 0 ? '+' : '') + fmt(n, 0) + '%';
+    const c = n => n == null ? '' : 'color:' + (n >= 0 ? 'var(--long)' : 'var(--short)');
+    halvingStudy(px).forEach((r, i) => {
+      const tr = document.createElement('tr');
+      if (r.p0 == null) { tr.innerHTML = '<td>' + (i + 1) + '차 ' + r.date + '</td><td colspan="7" style="color:var(--mute)">데이터 없음</td>'; }
+      else {
+        const cell = n => '<td style="' + c(n) + '">' + sg(n) + '</td>';
+        tr.innerHTML = '<td>' + (i + 1) + '차 ' + r.date + '</td>' + cell(r.before[365]) + cell(r.before[90]) +
+          cell(r.after[90]) + cell(r.after[180]) + cell(r.after[365]) + cell(r.after[730]) +
+          '<td style="' + c(r.peak && r.peak.pct) + '">' + (r.peak ? sg(r.peak.pct) + ' (' + r.peak.date.slice(0, 7) + ')' : '-') + '</td>';
+      }
       tb.appendChild(tr);
     });
   }
