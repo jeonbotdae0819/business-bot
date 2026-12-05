@@ -27,6 +27,9 @@
   .res span:first-child { color:var(--mute); }
   .big { font-size:26px; font-weight:800; text-align:center; padding:6px 0 12px; }
   .warn { color:var(--short); font-size:13px; text-align:center; }
+  h2 { font-size:15px; margin:0 0 4px; }
+  .sub { font-size:12px; color:var(--mute); margin-bottom:12px; }
+  hr { border:none; border-top:1px solid var(--line); margin:14px 0; }
   small { color:var(--mute); display:block; margin-top:10px; line-height:1.5; }
 </style>
 </head>
@@ -43,8 +46,8 @@
     <label>진입가 (USDT)</label>
     <input type="number" id="entry" value="100000" step="any" min="0">
 
-    <label class="lev"><span>레버리지</span><b id="levTxt">10x</b></label>
-    <input type="range" id="lev" min="1" max="125" value="10">
+    <label class="lev"><span>레버리지</span><b id="levTxt">4x</b></label>
+    <input type="range" id="lev" min="1" max="125" value="4">
 
     <div class="row">
       <div><label>증거금 (USDT)</label><input type="number" id="margin" value="1000" step="any" min="0"></div>
@@ -68,6 +71,31 @@
     <div class="res"><span>목표가 ROE</span><b id="roe">-</b></div>
     <small>※ 수수료는 청산가 계산 시 청산 수수료 예약분으로 증거금에서 차감합니다. 거래소별로 유지증거금 구간·청산 수수료 정책이 달라 실제 청산가와 차이가 날 수 있으니 참고용으로만 사용하세요.</small>
   </div>
+
+  <div class="card">
+    <h2>💧 물타기 · 레버리지 낮추기</h2>
+    <div class="sub">물타기는 위 레버리지 그대로 추가 진입한다고 가정합니다.</div>
+    <div class="row">
+      <div><label>물타기 가격 (USDT)</label><input type="number" id="avgPrice" step="any" min="0" placeholder="예: 90000"></div>
+      <div><label>물타기 투입 증거금 (USDT)</label><input type="number" id="avgMargin" step="any" min="0" placeholder="예: 500"></div>
+    </div>
+    <div class="res"><span>새 평단가</span><b id="aAvg">-</b></div>
+    <div class="res"><span>새 포지션 크기 / 총 증거금</span><b id="aSize">-</b></div>
+    <div class="res"><span>새 청산가</span><b id="aLiq">-</b></div>
+    <div class="res"><span>청산가 변화</span><b id="aDiff">-</b></div>
+    <div class="res"><span>물타기 가격 대비 청산까지 거리</span><b id="aDist">-</b></div>
+
+    <hr>
+    <div class="res"><span>현재 실질 레버리지</span><b id="curLev">-</b></div>
+    <div class="row">
+      <div><label>목표 레버리지 (x)</label><input type="number" id="tgtLev" value="3" step="any" min="0.1"></div>
+      <div><label>목표 청산가 (선택)</label><input type="number" id="tgtLiq" step="any" min="0" placeholder="원하는 청산가"></div>
+    </div>
+    <div class="res"><span>목표 레버리지까지 추가 필요 금액</span><b id="needLev">-</b></div>
+    <div class="res"><span>↳ 조정 후 청산가</span><b id="needLevLiq">-</b></div>
+    <div class="res"><span>목표 청산가까지 추가 필요 금액</span><b id="needLiq">-</b></div>
+    <small>※ 레버리지 낮추기는 포지션 크기는 그대로 두고 증거금만 추가(필요 증거금 = 포지션 크기 ÷ 목표 레버리지)하는 방식입니다.</small>
+  </div>
 </div>
 
 <script>
@@ -81,12 +109,40 @@ function calcLiq({side, entry, lev, margin, extra, mmr, fee}) {
   const liq = side === 'long' ? entry - buffer / qty : entry + buffer / qty;
   return { notional, qty, liq: Math.max(liq, 0), buffer };
 }
+// 수량/평단/총증거금으로 직접 계산
+function calcLiqPos({side, avg, qty, totalMargin, mmr, fee}) {
+  const notional = avg * qty;
+  const buffer = totalMargin - notional * fee - notional * mmr;
+  const liq = side === 'long' ? avg - buffer / qty : avg + buffer / qty;
+  return { notional, buffer, liq: Math.max(liq, 0) };
+}
+// 물타기: 같은 레버리지로 p2 가격에 m2 증거금 추가 진입
+function calcAvgDown({side, entry, qty, p2, m2, lev, margin, extra, mmr, fee}) {
+  const q2 = m2 * lev / p2;
+  const Q = qty + q2;
+  const avg = (entry * qty + p2 * q2) / Q;
+  const totalMargin = margin + extra + m2;
+  const r = calcLiqPos({ side, avg, qty: Q, totalMargin, mmr, fee });
+  return { q2, Q, avg, totalMargin, ...r };
+}
+// 목표 레버리지(실질 = 포지션크기/총증거금)까지 필요한 추가 증거금
+function calcNeedForLev({notional, margin, extra, tgtLev}) {
+  const total = notional / tgtLev;
+  return { total, add: total - (margin + extra) };
+}
+// 목표 청산가까지 필요한 추가 증거금
+function calcNeedForLiq({side, entry, qty, notional, margin, extra, tgtLiq, mmr, fee}) {
+  const gap = side === 'long' ? entry - tgtLiq : tgtLiq - entry;   // 양수여야 유효
+  const total = gap * qty + notional * (fee + mmr);
+  return { gap, add: total - (margin + extra) };
+}
+
 function calcPnl({side, entry, qty, target, fee, notional}) {
   const gross = (side === 'long' ? target - entry : entry - target) * qty;
   return gross - notional * fee;
 }
 
-if (typeof module !== 'undefined') module.exports = { calcLiq, calcPnl };
+if (typeof module !== 'undefined') module.exports = { calcLiq, calcPnl, calcLiqPos, calcAvgDown, calcNeedForLev, calcNeedForLiq };
 
 if (typeof document !== 'undefined') {
   let side = 'long';
@@ -94,7 +150,8 @@ if (typeof document !== 'undefined') {
   const fmt = (n, d = 2) => n.toLocaleString('ko-KR', { maximumFractionDigits: d });
   const num = id => parseFloat($(id).value) || 0;
 
-  function render() {
+  function render() { render1(); render2(); }
+  function render1() {
     $('levTxt').textContent = $('lev').value + 'x';
     const p = { side, entry: num('entry'), lev: num('lev'), margin: num('margin'),
                 extra: num('extra'), mmr: num('mmr') / 100, fee: num('fee') / 100 };
@@ -118,6 +175,50 @@ if (typeof document !== 'undefined') {
       $('roe').textContent = (roe >= 0 ? '+' : '') + fmt(roe) + '%';
       $('roe').style.color = roe >= 0 ? 'var(--long)' : 'var(--short)';
     } else { $('pnl').textContent = $('roe').textContent = '-'; $('pnl').style.color = $('roe').style.color = ''; }
+  }
+
+
+  function render2() {
+    const p = { side, entry: num('entry'), lev: num('lev'), margin: num('margin'),
+                extra: num('extra'), mmr: num('mmr') / 100, fee: num('fee') / 100 };
+    const dash = ids => ids.forEach(i => { $(i).textContent = '-'; $(i).style.color = ''; });
+    const usd = n => (n >= 0 ? '+' : '') + fmt(n) + ' USDT';
+    dash(['aAvg','aSize','aLiq','aDiff','aDist','curLev','needLev','needLevLiq','needLiq']);
+    if (p.entry <= 0 || p.margin <= 0) return;
+    const base = calcLiq(p);
+    const total = p.margin + p.extra;
+    $('curLev').textContent = fmt(base.notional / total, 2) + 'x';
+
+    const p2 = num('avgPrice'), m2 = num('avgMargin');
+    if (p2 > 0 && m2 > 0) {
+      const a = calcAvgDown({ ...p, qty: base.qty, p2, m2 });
+      $('aAvg').textContent = fmt(a.avg) + ' USDT';
+      $('aSize').textContent = fmt(a.notional) + ' / ' + fmt(a.totalMargin) + ' USDT';
+      $('aLiq').textContent = fmt(a.liq) + ' USDT';
+      const d = a.liq - base.liq;
+      $('aDiff').textContent = (d >= 0 ? '+' : '') + fmt(d) + ' (기존 ' + fmt(base.liq) + ')';
+      $('aDiff').style.color = (side === 'long' ? d < 0 : d > 0) ? 'var(--long)' : 'var(--short)';
+      $('aDist').textContent = fmt(Math.abs(a.liq - p2) / p2 * 100) + '%' + (a.buffer <= 0 ? ' ⚠ 유지증거금 부족' : '');
+    }
+
+    const tl = num('tgtLev');
+    if (tl > 0) {
+      const n = calcNeedForLev({ notional: base.notional, margin: p.margin, extra: p.extra, tgtLev: tl });
+      if (n.add <= 0) { $('needLev').textContent = '이미 ' + tl + 'x 이하 (추가 불필요)'; }
+      else {
+        $('needLev').textContent = fmt(n.add) + ' USDT 추가 (총 ' + fmt(n.total) + ')';
+        const l = calcLiqPos({ side, avg: p.entry, qty: base.qty, totalMargin: n.total, mmr: p.mmr, fee: p.fee });
+        $('needLevLiq').textContent = fmt(l.liq) + ' USDT';
+      }
+    }
+
+    const tq = num('tgtLiq');
+    if (tq > 0) {
+      const n = calcNeedForLiq({ side, entry: p.entry, qty: base.qty, notional: base.notional,
+                                 margin: p.margin, extra: p.extra, tgtLiq: tq, mmr: p.mmr, fee: p.fee });
+      if (n.gap <= 0) $('needLiq').textContent = '목표 청산가가 진입가 반대편입니다';
+      else $('needLiq').textContent = n.add <= 0 ? '이미 달성 (추가 불필요)' : fmt(n.add) + ' USDT 추가';
+    }
   }
 
   $('bLong').onclick = () => { side = 'long'; $('bLong').className = 'on long'; $('bShort').className = 'short'; render(); };
